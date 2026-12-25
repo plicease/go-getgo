@@ -1,0 +1,16 @@
+#!/bin/sh
+#
+# Print the version in VERSION, or fail if it is not exactly one line
+# MAJOR.MINOR.PATCH (no "v", no leading zeros, no pre-release suffix).
+
+set -eu
+
+file=$(dirname "$0")/../VERSION
+n='(0|[1-9][0-9]*)'
+
+if [ "$(awk 'END { print NR }' "$file")" != 1 ] ||
+    ! LC_ALL=C grep -Ex "$n\.$n\.$n" "$file"
+then
+    echo "version: VERSION must be a single line MAJOR.MINOR.PATCH" >&2
+    exit 1
+fi

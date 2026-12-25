@@ -1,0 +1,43 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  # Branch protection on main requires this job, by name, to pass.
+  test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: .go-version
+
+      - name: Check formatting
+        run: |
+          unformatted=$(gofmt -l .) || exit 1
+          if [ -n "$unformatted" ]; then
+            printf '%s\n' "$unformatted" >&2
+            exit 1
+          fi
+
+      - name: Vet
+        run: go vet ./...
+
+      - name: Test
+        run: go test -race ./...
+
+      - name: Build and check the release binaries
+        run: |
+          version=$(sh scripts/version)
+          sh scripts/build "$version"
+          sh tests/build.sh "$version"
+
+      - name: Test the release scripts
+        run: sh tests/release.sh
