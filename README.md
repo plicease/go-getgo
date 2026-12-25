@@ -6,6 +6,10 @@ symlink `~/opt/go/.path` points at the version installed last, so put
 `~/opt/go/.path/bin` in your `PATH`. Older versions are kept, and nothing is
 downloaded if the latest version is already installed.
 
+The version comes from Go's [JSON download index](https://go.dev/dl/?mode=json),
+and the archive is checked against the SHA-256 listed there. If anything fails,
+the installed versions and `.path` are left as they were.
+
     getgo              install the latest Go
     getgo --version    print getgo's version and exit
 
