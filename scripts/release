@@ -17,7 +17,8 @@
 #   action=skip      the release is complete
 #   action=publish   build COMMIT, then run publish
 #   commit=SHA       the tag's commit if v<VERSION> exists (a retry builds
-#                    what was tagged), otherwise $GITHUB_SHA
+#                    what was tagged), otherwise $GITHUB_SHA. A tagged
+#                    commit must be in the history of $GITHUB_SHA
 #
 # publish adds whatever is missing, in order: the tag at COMMIT, the
 # release, then each ASSET. It never moves or replaces a tag, replaces
@@ -43,7 +44,7 @@
 #
 # Environment: GITHUB_REPOSITORY (OWNER/REPO), GITHUB_REF, GITHUB_SHA
 # (plan), and what gh needs (GH_TOKEN). Needs git with an "origin"
-# remote, gh, jq and sha256sum.
+# remote and the full history of main, gh, jq and sha256sum.
 
 set -eu
 
@@ -139,18 +140,34 @@ on_main() {
 # refuse a state that needs a person, before anything is changed. Sets
 # have (the tag's commit, or empty), info, state (none or published) and
 # missing (the names of the assets not uploaded, one per line).
+#
+# Each lookup dies in a subshell, so its status is checked explicitly: set
+# -e is off in here when the caller tests the status of wait_for.
 inspect() {
     tag=$1
     shift
-    have=$(tag_commit "$tag")
-    info=$(release_info "$tag")
-    state=$(release_state "$info")
+    have=$(tag_commit "$tag") || exit 1
+    info=$(release_info "$tag") || exit 1
+    state=$(release_state "$info") || exit 1
     # A published release always has its tag; GitHub turns a release
     # whose tag was deleted into a draft (refused by release_state).
     if [ -z "$have" ] && [ "$state" != none ]; then
         die "$tag has a release but no tag"
     fi
-    missing=$(missing_assets "$info" "$@")
+    missing=$(missing_assets "$info" "$@") || exit 1
+}
+
+# on_history TAG COMMIT: refuse to build COMMIT, which TAG names, unless
+# it is $GITHUB_SHA or an ancestor of it: a tag can be made on a commit
+# that was never merged to main.
+on_history() {
+    rc=0
+    git merge-base --is-ancestor "$2" "$GITHUB_SHA" || rc=$?
+    case $rc in
+        0) ;;
+        1) die "$1 is at $2, which is not in the history of main at $GITHUB_SHA; not releasing it" ;;
+        *) die "cannot tell whether $2 ($1) is in the history of main" ;;
+    esac
 }
 
 # wait_for CHECK TAG ASSET...: inspect until the shell function CHECK
@@ -199,6 +216,7 @@ plan() {
         else
             echo "$tag: tagged at $commit, released, missing assets:" $missing >&2
         fi
+        on_history "$tag" "$commit"
     fi
     echo action=publish
     echo "commit=$commit"

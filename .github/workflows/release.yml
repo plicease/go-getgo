@@ -19,8 +19,11 @@ on:
 permissions:
   contents: read
 
+# One run at a time, and queue the rest: by default a new run replaces a
+# pending one, which would skip that run's version.
 concurrency:
   group: release
+  queue: max
   cancel-in-progress: false
 
 # bash -eo pipefail, so no step can hide a failure in a pipeline.
@@ -46,7 +49,10 @@ jobs:
       action: ${{ steps.plan.outputs.action }}
       commit: ${{ steps.plan.outputs.commit }}
     steps:
+      # The full history, to check that an existing tag is on main.
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
 
       # A failed plan fails the step and writes no action, so nothing
       # after it runs; tests/release.sh runs this script to check that.

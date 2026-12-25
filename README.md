@@ -44,9 +44,8 @@ administrators too.
 `.github/workflows/release.yml` then builds and tests the merge commit, tags it
 `v<VERSION>` and publishes a GitHub release with the four binaries and
 `SHA256SUMS`. Merges that leave a released `VERSION` unchanged release nothing.
-Let one release finish before merging the next version bump: only the `VERSION`
-now on `main` is released, so a version replaced before its run starts is
-skipped.
+Release runs are queued and handled one at a time, each for the `VERSION` of
+its own merge, so there is no need to wait between version bumps.
 
 **If a release fails,** re-run the failed jobs, or run the workflow by hand
 while `VERSION` is still that version:
@@ -54,8 +53,8 @@ while `VERSION` is still that version:
     gh workflow run release.yml --ref main
 
 It adds only what is missing, building the tagged commit if the tag already
-exists. It never moves a tag or replaces an uploaded asset. It stops without
+exists (which must be in `main`'s history). It never moves a tag or replaces an uploaded asset. It stops without
 changing anything if it finds something a person should look at: a draft or
-duplicate release, a release without its tag, a tag at another commit, or an
-asset that is incomplete or differs from the new build. Delete the draft,
+duplicate release, a release without its tag, a tag at another commit or outside `main`,
+or an asset that is incomplete or differs from the new build. Delete the draft,
 duplicate or bad asset, then run it again.

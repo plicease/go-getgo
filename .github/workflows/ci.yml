@@ -20,7 +20,12 @@ jobs:
           go-version-file: .go-version
 
       - name: Check formatting
-        run: test -z "$(gofmt -l . | tee /dev/stderr)"
+        run: |
+          unformatted=$(gofmt -l .) || exit 1
+          if [ -n "$unformatted" ]; then
+            printf '%s\n' "$unformatted" >&2
+            exit 1
+          fi
 
       - name: Vet
         run: go vet ./...

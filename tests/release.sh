@@ -44,6 +44,9 @@ case $1 in
         sha=${3%%:*}
         ref=${3#*:}
         printf '%s\t%s\n' "$sha" "$ref" >> "$STUB/tags" ;;
+    merge-base)
+        [ "$2 $4" = "--is-ancestor $GITHUB_SHA" ] || { echo "unexpected git $*" >&2; exit 99; }
+        exit "$(cat "$STUB/ancestor_rc")" ;;
     *)  echo "unexpected git $*" >&2; exit 99 ;;
 esac
 EOS
@@ -57,7 +60,9 @@ lagged() {
 }
 # after CMD: apply the jq filter in $STUB/after_CMD, if any, to the
 # releases: something else changing them behind the script's back.
+# $STUB/break_CMD, if any, names a lookup that fails from then on.
 after() {
+    [ ! -f "$STUB/break_$1" ] || echo 1 > "$STUB/$(cat "$STUB/break_$1")"
     [ -f "$STUB/after_$1" ] || return 0
     jq "$(cat "$STUB/after_$1")" "$STUB/releases" > "$STUB/r.tmp" &&
         mv "$STUB/r.tmp" "$STUB/releases"
@@ -116,7 +121,7 @@ reset() {
     : > "$STUB/tags"
     : > "$STUB/calls"
     echo '[]' > "$STUB/releases"
-    for f in tags_rc api_rc push_rc create_rc upload_rc; do echo 0 > "$STUB/$f"; done
+    for f in tags_rc api_rc push_rc create_rc upload_rc ancestor_rc; do echo 0 > "$STUB/$f"; done
     : > "$STUB/upload_fail"
     echo 0 > "$STUB/lag"
     echo 0 > "$STUB/lagleft"
@@ -248,6 +253,19 @@ reset; tag v0.1.0 $TAGGED; rel v0.1.0 false getgo-linux-amd64:uploaded; newpage
 rel v0.1.0 false getgo-linux-amd64:uploaded; paged
 run plan 0.1.0 $ASSETS
 expect_fail "releases on two pages are two releases" "more than one release"
+
+reset; tag v0.1.0 $TAGGED; echo 1 > "$STUB/ancestor_rc"
+run plan 0.1.0 $ASSETS
+expect_fail "tag outside main" "not in the history of main"
+if [ -z "$out" ]; then ok; else not_ok "tag outside main: output '$out'"; fi
+
+reset; tag v0.1.0 $TAGGED; rel v0.1.0 false getgo-linux-amd64:uploaded; echo 1 > "$STUB/ancestor_rc"
+run plan 0.1.0 $ASSETS
+expect_fail "partial release of a tag outside main" "not in the history of main"
+
+reset; tag v0.1.0 $TAGGED; echo 128 > "$STUB/ancestor_rc"
+run plan 0.1.0 $ASSETS
+expect_fail "failed history check" "cannot tell whether"
 
 reset; GITHUB_REF=refs/heads/graham/x
 run plan 0.1.0 $ASSETS
@@ -446,6 +464,28 @@ expect_fail "assets gone by the end" "still missing after upload"
 reset; echo '[]' > "$STUB/after_create"
 run publish 0.1.0 $HEAD $ASSETS
 expect_fail "release not there after creating it" "was not created"
+
+# A refusal or a failed lookup while polling is fatal at once: it is
+# neither ignored nor waited out.
+
+# polling_fails NAME PATTERN
+polling_fails() {
+    run publish 0.1.0 $HEAD $ASSETS
+    expect_fail "$1" "$2"
+    if [ "$(grep -c "$2" "$work/err")" = 1 ] &&
+        ! grep -q -e 'not listed yet' -e 'is released' "$work/err"
+    then ok; else not_ok "$1: did not stop at once"; sed 's/^/    /' "$work/err"; fi
+}
+
+reset; echo 'map(.assets[-1].state = "starter")' > "$STUB/after_upload"
+polling_fails "asset unfinished in the final check" "is 'starter', not uploaded"
+
+for cmd in create upload; do
+    reset; echo api_rc > "$STUB/break_$cmd"
+    polling_fails "release lookup failing after $cmd" "cannot list the releases"
+    reset; echo tags_rc > "$STUB/break_$cmd"
+    polling_fails "tag lookup failing after $cmd" "cannot list the tags"
+done
 
 # GitHub's list of releases lagging a create or an upload. publish looks
 # six times in all (waiting 1, 2, 4, 8, 16 s between looks; no time
