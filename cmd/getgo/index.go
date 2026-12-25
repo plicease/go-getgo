@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -47,8 +48,13 @@ func fetchIndex(base *url.URL) ([]release, error) {
 		return nil, fmt.Errorf("fetching %s: %s", &u, res.Status)
 	}
 
+	data, err := io.ReadAll(res.Body)
+	if err != nil {
+		return nil, fmt.Errorf("fetching %s: %w", &u, err)
+	}
+	// Unlike a json.Decoder, Unmarshal rejects anything after the index.
 	var releases []release
-	if err := json.NewDecoder(res.Body).Decode(&releases); err != nil {
+	if err := json.Unmarshal(data, &releases); err != nil {
 		return nil, fmt.Errorf("malformed index at %s: %w", &u, err)
 	}
 	return releases, nil

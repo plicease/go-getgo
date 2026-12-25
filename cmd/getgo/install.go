@@ -22,8 +22,9 @@ import (
 // root/.path at it.
 //
 // Everything is prepared in a temporary directory in root and renamed into
-// place, so a failure leaves neither a partial root/VERSION nor a changed
-// symlink.
+// place. If the symlink cannot be replaced the new version is removed again,
+// so a failure leaves neither root/VERSION nor a changed symlink, and the next
+// run starts over.
 func install(base *url.URL, root, goos, goarch string) error {
 	releases, err := fetchIndex(base)
 	if err != nil {
@@ -38,14 +39,26 @@ func install(base *url.URL, root, goos, goarch string) error {
 	installPath := filepath.Join(root, version)
 	link := filepath.Join(root, ".path")
 
+	if err := checkLink(link); err != nil {
+		return err
+	}
+
 	if _, err := os.Lstat(installPath); err == nil {
-		if err := checkInstalled(installPath, version); err != nil {
+		if err := checkInstalled(installPath, version, goos, goarch); err != nil {
 			return fmt.Errorf("%s exists but is not a complete installation (%v); remove it and try again", installPath, err)
 		}
 		fmt.Printf("already have this version\n")
-		// Leave a symlink alone that someone pointed at another version.
-		if _, err := os.Lstat(link); errors.Is(err, fs.ErrNotExist) {
+		// Make the symlink if it is missing or names something that is gone.
+		if _, err := os.Stat(link); errors.Is(err, fs.ErrNotExist) {
 			return replaceSymlink(version, link)
+		} else if err != nil {
+			return err
+		}
+		// Otherwise leave it alone: someone may have chosen another version.
+		if target, err := os.Readlink(link); err != nil {
+			return err
+		} else if filepath.Base(target) != version {
+			fmt.Printf("%s points at %s, not %s; leaving it\n", link, target, version)
 		}
 		return nil
 	} else if !errors.Is(err, fs.ErrNotExist) {
@@ -69,7 +82,7 @@ func install(base *url.URL, root, goos, goarch string) error {
 	if err := extract(archive, tree); err != nil {
 		return fmt.Errorf("extracting %s: %w", f.Filename, err)
 	}
-	if err := checkInstalled(tree, version); err != nil {
+	if err := checkInstalled(tree, version, goos, goarch); err != nil {
 		return fmt.Errorf("%s is not a Go %s distribution: %w", f.Filename, version, err)
 	}
 
@@ -77,14 +90,39 @@ func install(base *url.URL, root, goos, goarch string) error {
 		return err
 	}
 	if err := replaceSymlink(version, link); err != nil {
-		return err
+		// Back into tmp, which is removed on return.
+		if undo := os.Rename(installPath, tree); undo != nil {
+			return fmt.Errorf("%w; also cannot undo the installation, remove %s: %v", err, installPath, undo)
+		}
+		return fmt.Errorf("not installed: %w", err)
 	}
 	fmt.Printf("installed %s\n", installPath)
 	return nil
 }
 
-// checkInstalled checks that dir looks like a complete Go of that version.
-func checkInstalled(dir, version string) error {
+// checkLink checks that link is a symlink or does not exist, so that getgo
+// never replaces anything else.
+func checkLink(link string) error {
+	info, err := os.Lstat(link)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if info.Mode()&fs.ModeSymlink == 0 {
+		return fmt.Errorf("%s is not a symlink; move it away and try again", link)
+	}
+	return nil
+}
+
+// checkInstalled checks that dir is a complete Go of that version.
+//
+// Before 0.2.0 getgo unpacked archives in place, so an interrupted run left
+// the first part of one. Go's archives are sorted by name: VERSION and bin/
+// come early, then pkg/ and src/, and test/ comes last. So if test/ has
+// anything in it, all that is needed to build was unpacked before it.
+func checkInstalled(dir, version, goos, goarch string) error {
 	content, err := os.ReadFile(filepath.Join(dir, "VERSION"))
 	if err != nil {
 		return err
@@ -93,12 +131,39 @@ func checkInstalled(dir, version string) error {
 	if got := strings.TrimSpace(line); got != "go"+version {
 		return fmt.Errorf("VERSION is %q, not %q", got, "go"+version)
 	}
-	info, err := os.Stat(filepath.Join(dir, "bin", "go"))
+
+	tools := "pkg/tool/" + goos + "_" + goarch + "/"
+	for _, f := range []struct {
+		name       string
+		executable bool
+	}{
+		{"bin/go", true},
+		{"bin/gofmt", true},
+		{tools + "asm", true},
+		{tools + "compile", true},
+		{tools + "link", true},
+		{"src/fmt/print.go", false},
+		{"src/runtime/proc.go", false},
+		{"src/unsafe/unsafe.go", false},
+	} {
+		info, err := os.Stat(filepath.Join(dir, filepath.FromSlash(f.name)))
+		if err != nil {
+			return err
+		}
+		if !info.Mode().IsRegular() || info.Size() == 0 {
+			return fmt.Errorf("%s is empty or not a file", f.name)
+		}
+		if f.executable && info.Mode().Perm()&0111 == 0 {
+			return fmt.Errorf("%s is not executable", f.name)
+		}
+	}
+
+	entries, err := os.ReadDir(filepath.Join(dir, "test"))
 	if err != nil {
 		return err
 	}
-	if !info.Mode().IsRegular() {
-		return fmt.Errorf("bin/go is not a file")
+	if len(entries) == 0 {
+		return fmt.Errorf("test is empty")
 	}
 	return nil
 }
