@@ -1,0 +1,122 @@
+name: release
+
+# main only changes by merging a PR, so a push to main is a merge.
+# scripts/release decides what to do: if VERSION has no complete release
+# yet (the tag v<VERSION>, a published release and every asset), the
+# commit to release is built and tested, and whatever is missing is
+# added. A new version is tagged at the merge commit; a retry after a
+# partial failure builds the commit already tagged and never moves the
+# tag. Recovery is described in README.md, "Releasing".
+#
+# It can also be run by hand (workflow_dispatch), but only on main. Only
+# the publish job can write to the repository.
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+# bash -eo pipefail, so no step can hide a failure in a pipeline.
+defaults:
+  run:
+    shell: bash
+
+env:
+  ASSETS: >-
+    getgo-linux-amd64
+    getgo-linux-arm64
+    getgo-darwin-amd64
+    getgo-darwin-arm64
+    SHA256SUMS
+
+jobs:
+  plan:
+    # not in forks
+    if: github.repository == 'plicease/go-getgo' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.plan.outputs.version }}
+      action: ${{ steps.plan.outputs.action }}
+      commit: ${{ steps.plan.outputs.commit }}
+    steps:
+      - uses: actions/checkout@v7
+
+      # A failed plan fails the step and writes no action, so nothing
+      # after it runs; tests/release.sh runs this script to check that.
+      - name: Plan
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(sh scripts/version)
+          plan=$(sh scripts/release plan "$version" $ASSETS)
+          printf '%s\n' "$plan"
+          printf 'version=%s\n%s\n' "$version" "$plan" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: plan
+    if: needs.plan.outputs.action == 'publish'
+    runs-on: ubuntu-24.04
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.plan.outputs.commit }}
+
+      - name: Check VERSION
+        run: test "$(sh scripts/version)" = "$VERSION"
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: .go-version
+          cache: false
+
+      - name: Test
+        run: |
+          go vet ./...
+          go test -race ./...
+          sh tests/release.sh
+
+      - name: Build
+        run: |
+          sh scripts/build "$VERSION"
+          sh tests/build.sh "$VERSION"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release
+          path: bin/
+          if-no-files-found: error
+          overwrite: true
+
+  publish:
+    needs: [plan, build]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: release
+          path: bin
+
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          COMMIT: ${{ needs.plan.outputs.commit }}
+          VERSION: ${{ needs.plan.outputs.version }}
+        run: |
+          (cd bin && sha256sum -c SHA256SUMS)
+          sh scripts/release publish "$VERSION" "$COMMIT" $(printf 'bin/%s ' $ASSETS)

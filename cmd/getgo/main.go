@@ -3,6 +3,7 @@ package main
 import (
 	"archive/tar"
 	"compress/gzip"
+	"flag"
 	"fmt"
 	"io"
 	"log"
@@ -18,12 +19,30 @@ import (
 	"github.com/PuerkitoBio/goquery"
 )
 
+// version is set at build time with -ldflags "-X main.version=..." (see
+// scripts/build). Any other build is a development build.
+var version = "dev"
+
 func main() {
+	showVersion := flag.Bool("version", false, "print the version and exit")
+	flag.Parse()
+
+	if *showVersion {
+		fmt.Printf("getgo %s\n", version)
+		return
+	}
+
 	base, err := url.Parse("https://go.dev/dl/")
 	if err != nil {
 		log.Fatal(err)
 	}
 
+	install(base)
+}
+
+// install installs the newest Go listed on the download page at base,
+// unless it is already installed.
+func install(base *url.URL) {
 	res, err := http.Get(base.String())
 	if err != nil {
 		log.Fatal(err)
